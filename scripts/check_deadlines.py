@@ -9,7 +9,7 @@ import requests
 # Pastikan folder root ikut terbaca saat dijalankan dari GitHub Actions
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.firebase_client import get_pending_tasks
+from core.firebase_client import get_pending_tasks, get_all_schedules
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
@@ -79,5 +79,41 @@ def check_deadlines():
             )
             send_alert(msg)
 
+def send_morning_briefing():
+    wib = timezone(timedelta(hours=7))
+    now = datetime.now(wib)
+    # Jalankan Morning Briefing hanya pada jam 06:00 - 06:59 WIB
+    if now.hour != 6:
+        return
+
+    hari_list = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
+    hari_ini = hari_list[now.weekday()]
+
+    all_schedules = get_all_schedules()
+    today_classes = [s for s in all_schedules if s.get("day") == hari_ini]
+    pending_tasks = get_pending_tasks()
+
+    lines = [f"☀️ <b>Selamat Pagi! Briefing Kuliah Hari {hari_ini}</b>\n"]
+
+    if today_classes:
+        lines.append("📚 <b>Jadwal Kuliah Hari Ini:</b>")
+        for c in today_classes:
+            room = f" ({c['room']})" if c.get("room") and c["room"] != "-" else ""
+            lines.append(f"• <code>{c['start_time']} - {c['end_time']}</code> — <b>{c['course']}</b>{room}")
+    else:
+        lines.append("🎉 <b>Jadwal Kuliah:</b> Hari ini nggak ada kelas! Bisa fokus nugas atau istirahat.")
+
+    lines.append("")
+    if pending_tasks:
+        lines.append(f"📝 <b>Tanggungan Tugas Aktif ({len(pending_tasks)}):</b>")
+        for i, t in enumerate(pending_tasks[:5], 1):
+            lines.append(f"{i}. <b>{t['title']}</b> ({t['course']})")
+    else:
+        lines.append("✅ <b>Tugas:</b> Bersih! Nggak ada tanggungan tugas aktif.")
+
+    lines.append("\nSemangat kuliahnya hari ini! 💪")
+    send_alert("\n".join(lines))
+
 if __name__ == "__main__":
+    send_morning_briefing()
     check_deadlines()

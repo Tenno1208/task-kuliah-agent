@@ -9,9 +9,13 @@ from fastapi import FastAPI, Request
 from core.firebase_client import (
     add_task, get_pending_tasks, mark_task_done,
     update_task, delete_task,
-    save_material_chunk, search_similar_materials
+    save_material_chunk, search_similar_materials,
+    save_course_schedules, get_all_schedules
 )
-from core.gemini_agent import decide_action, get_embedding, answer_with_rag
+from core.gemini_agent import (
+    decide_action, get_embedding, answer_with_rag,
+    extract_schedule_from_file
+)
 from core.pdf_parser import extract_and_chunk_pdf
 
 app = FastAPI()
@@ -21,7 +25,7 @@ ALLOWED_CHAT_ID = str(os.getenv("TELEGRAM_CHAT_ID"))
 
 HELP_TEXT = """👋 **Halo! Aku asisten kuliah pribadimu.**
 
-Biar urusan tugas & materi kuliah makin santai, ini yang bisa aku bantu:
+Biar urusan tugas, jadwal, & materi kuliah makin santai, ini yang bisa aku bantu:
 
 📌 **1. Catat Tugas & Deadline**
 Tinggal ketik santai aja, yang penting ada **nama tugas** & **deadlinenya**:
@@ -33,12 +37,17 @@ Tinggal ketik santai aja, yang penting ada **nama tugas** & **deadlinenya**:
 • **Tandai beres:** `Tugas array 2D udah kelar`
 • **Hapus tugas:** `Hapus tugas nomor 1 dan 2` atau `Hapus semua tugas tes`
 
-📚 **3. Simpan & Tanya Materi Kuliah**
+🗓️ **3. Jadwal Kuliah (KRS)**
+• Kirim **screenshot KRS** atau file **PDF KRS** (kasih caption `jadwal KRS`).
+• Cek kapan aja lewat `/jadwal` atau tanya: `Besok ada matkul apa?`
+
+📚 **4. Simpan & Tanya Materi Kuliah**
 • Kirim langsung file **PDF** materi dosen ke sini.
 • Setelah kesimpan, bebas tanya apa aja: `Jelasin inti materi pertemuan 4 dong`
 
-⏰ **4. Alarm Otomatis H-1**
-• Kalau deadline udah sisa **≤ 24 jam**, aku bakal ingetin kamu tiap jam biar nggak kelewat!"""
+⏰ **5. Alarm & Briefing Otomatis**
+• **Morning Briefing:** Ringkasan jadwal kelas & tugas tiap jam **06.00 WIB**.
+• **Alert H-1:** Pengingat tiap jam kalau deadline sisa **≤ 24 jam**."""
 
 TASK_FORMAT_GUIDE = """✍️ **Biar nggak salah jadwal, lengkapin dikit yuk!**
 
@@ -58,6 +67,7 @@ def register_telegram_commands():
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/setMyCommands"
     commands = [
         {"command": "tugas", "description": "Cek daftar tugas & deadline aktif"},
+        {"command": "jadwal", "description": "Lihat jadwal kuliah mingguan (KRS)"},
         {"command": "help", "description": "Lihat cara pakai & fitur bot"},
         {"command": "start", "description": "Sapa bot"}
     ]
@@ -85,6 +95,33 @@ def format_deadline_id(iso_str: str) -> str:
         return f"{hari}, {dt.day:02d} {bulan} {dt.year} • {dt.strftime('%H:%M')} WIB"
     except Exception:
         return iso_str
+
+def format_weekly_schedule(schedules: list[dict], target_day: str = None) -> str:
+    if not schedules:
+        return "📅 Belum ada jadwal kuliah tersimpan.\n\nKirim **screenshot** atau **PDF KRS** kamu (kasih caption `jadwal KRS`) biar langsung kucatat otomatis!"
+
+    if target_day:
+        filtered = [s for s in schedules if s.get("day") == target_day]
+        if not filtered:
+            return f"🎉 Hari **{target_day}** nggak ada jadwal kuliah! Bisa dipakai nugas atau istirahat~"
+        lines = [f"🗓️ **Jadwal Kuliah Hari {target_day}:**\n"]
+        for item in filtered:
+            room_info = f" • 📍 {item['room']}" if item.get("room") and item["room"] != "-" else ""
+            lines.append(f"• `{item['start_time']} - {item['end_time']}` | **{item['course']}**{room_info}")
+        return "\n".join(lines)
+
+    grouped = {}
+    for s in schedules:
+        grouped.setdefault(s["day"], []).append(s)
+
+    lines = ["🗓️ **Jadwal Kuliah Mingguan Kamu:**\n"]
+    for day, items in grouped.items():
+        lines.append(f"📌 **{day}**")
+        for item in items:
+            room_info = f" • 📍 {item['room']}" if item.get("room") and item["room"] != "-" else ""
+            lines.append(f"   • `{item['start_time']} - {item['end_time']}` | **{item['course']}**{room_info}")
+        lines.append("")
+    return "\n".join(lines).strip()
 
 def markdown_to_telegram_html(text: str) -> str:
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
@@ -122,19 +159,59 @@ async def telegram_webhook(request: Request):
         return {"ok": True}
 
     try:
-        # 1. Jika user mengirim file PDF (Materi Kuliah)
+        # 1A. Jika user mengirim GAMBAR / SCREENSHOT (Jadwal KRS)
+        if "photo" in message:
+            send_chat_action(chat_id, "typing")
+            send_telegram_message(chat_id, "⏳ Lagi baca gambar KRS & nyusun jadwal kuliahmu...")
+
+            largest_photo = message["photo"][-1]
+            file_info = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getFile?file_id={largest_photo['file_id']}").json()
+            file_path = file_info["result"]["file_path"]
+            img_bytes = requests.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}").content
+
+            schedules = extract_schedule_from_file(img_bytes, "image/jpeg")
+            if schedules:
+                save_course_schedules(schedules, replace_all=True)
+                send_telegram_message(
+                    chat_id,
+                    f"✅ Mantap! Berhasil ekstrak **{len(schedules)} mata kuliah** dari screenshot KRS!\n\n"
+                    + format_weekly_schedule(get_all_schedules())
+                )
+            else:
+                send_telegram_message(chat_id, "😅 Hmm, tabel jadwal kuliahnya kurang terbaca di gambar ini. Coba kirim screenshot yang lebih jelas atau langsung file PDF KRS-nya ya!")
+            return {"ok": True}
+
+        # 1B. Jika user mengirim file PDF (Bisa KRS atau Materi Kuliah)
         if "document" in message:
             doc = message["document"]
+            caption = message.get("caption", "").lower()
             if doc.get("mime_type") == "application/pdf":
                 filename = doc.get("file_name", "materi.pdf")
+                file_info = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getFile?file_id={doc['file_id']}").json()
+                file_path = file_info["result"]["file_path"]
+                pdf_bytes = requests.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}").content
+
+                # Cek apakah ini file KRS / Jadwal Kuliah
+                if any(k in caption or k in filename.lower() for k in ["krs", "jadwal", "schedule"]):
+                    send_chat_action(chat_id, "typing")
+                    send_telegram_message(chat_id, f"⏳ Lagi baca jadwal kuliah dari **{filename}**...")
+                    schedules = extract_schedule_from_file(pdf_bytes, "application/pdf")
+                    if schedules:
+                        save_course_schedules(schedules, replace_all=True)
+                        send_telegram_message(
+                            chat_id,
+                            f"✅ Beres! Berhasil simpan **{len(schedules)} mata kuliah** dari **{filename}**!\n\n"
+                            + format_weekly_schedule(get_all_schedules())
+                        )
+                    else:
+                        send_telegram_message(chat_id, "😅 Nggak nemu tabel jadwal di PDF ini. Pastikan file PDF-nya berisi jadwal KRS ya.")
+                    return {"ok": True}
+
+                # Jika bukan KRS, simpan sebagai Materi Kuliah (RAG)
                 send_chat_action(chat_id, "typing")
                 send_telegram_message(chat_id, f"⏳ Sip, lagi kubaca & simpan **{filename}** ke catatan...")
                 
                 send_chat_action(chat_id, "typing")
-                file_info = requests.get(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/getFile?file_id={doc['file_id']}").json()
-                file_path = file_info["result"]["file_path"]
-                pdf_bytes = requests.get(f"https://api.telegram.org/file/bot{TELEGRAM_TOKEN}/{file_path}").content
-                
                 chunks = extract_and_chunk_pdf(pdf_bytes)
                 for chunk in chunks:
                     send_chat_action(chat_id, "typing")
@@ -143,7 +220,7 @@ async def telegram_webhook(request: Request):
                     
                 send_telegram_message(chat_id, f"✅ Beres! **{filename}** ({len(chunks)} bagian) udah masuk memori.\nMau tanya-tanya atau minta rangkumin isinya? Gas langsung tanya aja!")
             else:
-                send_telegram_message(chat_id, "😅 Untuk sekarang aku baru bisa baca file format **PDF** nih.")
+                send_telegram_message(chat_id, "😅 Untuk dokumen, kirim format **PDF** ya (atau kirim sebagai foto biasa kalau bentuknya screenshot).")
             return {"ok": True}
 
         # 2. Jika user mengirim pesan teks
@@ -156,6 +233,11 @@ async def telegram_webhook(request: Request):
         if user_text in ["/start", "/help"]:
             register_telegram_commands()
             send_telegram_message(chat_id, HELP_TEXT)
+            return {"ok": True}
+
+        if user_text == "/jadwal":
+            schedules = get_all_schedules()
+            send_telegram_message(chat_id, format_weekly_schedule(schedules))
             return {"ok": True}
 
         active_tasks = get_pending_tasks()
@@ -250,6 +332,10 @@ async def telegram_webhook(request: Request):
                     send_telegram_message(chat_id, f"🗑️ Beres! **{len(targets)} tugas** udah dihapus:\n\n{daftar}")
             else:
                 send_telegram_message(chat_id, action.reply_message or "🤔 Tugas yang mau dihapus nggak ketemu. Cek `/tugas` dulu ya.")
+
+        elif action.intent == "view_schedule":
+            schedules = get_all_schedules()
+            send_telegram_message(chat_id, format_weekly_schedule(schedules, action.target_day))
 
         elif action.intent == "ask_material":
             send_chat_action(chat_id, "typing")

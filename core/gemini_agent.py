@@ -16,7 +16,7 @@ class AgentAction(BaseModel):
     intent: Literal[
         "add_task", "incomplete_task", "list_tasks",
         "complete_task", "edit_task", "delete_task",
-        "ask_material", "general_chat"
+        "view_schedule", "ask_material", "general_chat"
     ] = Field(description="Jenis niat pengguna berdasarkan pesan.")
     target_task_ids: list[str] = Field(
         default_factory=list,
@@ -26,7 +26,22 @@ class AgentAction(BaseModel):
     course: Optional[str] = Field(None, description="Nama mata kuliah")
     deadline_iso: Optional[str] = Field(None, description="Format ISO 8601 lengkap +07:00 (WIB), misal 2026-12-10T23:59:00+07:00")
     notes: Optional[str] = Field(None, description="Catatan tambahan tugas")
+    target_day: Optional[Literal["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]] = Field(
+        None,
+        description="Hari spesifik jika user menanyakan jadwal kuliah hari tertentu (untuk intent view_schedule), biarkan None jika menanyakan semua hari"
+    )
     reply_message: Optional[str] = Field(None, description="Balasan santai & ramah jika intent general_chat atau tugas target tidak ditemukan")
+
+class CourseScheduleItem(BaseModel):
+    day: Literal["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"] = Field(description="Hari kuliah dalam Bahasa Indonesia")
+    course: str = Field(description="Nama mata kuliah")
+    start_time: str = Field(description="Jam mulai format 24 jam HH:MM, misal 08:00")
+    end_time: str = Field(description="Jam selesai format 24 jam HH:MM, misal 10:30")
+    room: str = Field(default="-", description="Ruang kelas, gedung, atau lab jika tertera")
+    lecturer: str = Field(default="-", description="Nama dosen pengampu jika tertera")
+
+class ExtractedKRS(BaseModel):
+    schedules: list[CourseScheduleItem] = Field(default_factory=list)
 
 def get_wib_now() -> str:
     wib = timezone(timedelta(hours=7))
@@ -54,13 +69,14 @@ def decide_action(user_text: str, active_tasks: list[dict] = None) -> AgentActio
     4. 'complete_task': Bilang satu atau beberapa tugas sudah selesai/beres. Cocokkan dengan DAFTAR TUGAS AKTIF dan masukkan semua ID yang cocok ke target_task_ids.
     5. 'edit_task': Ingin mengubah/mengundur/revisi deadline, judul, matkul, atau catatan tugas yang ada di DAFTAR TUGAS AKTIF. Masukkan ID tugas ke target_task_ids, dan isi field yang berubah saja (task_title, course, deadline_iso, notes).
     6. 'delete_task': Ingin menghapus/membatalkan satu, beberapa, atau semua tugas dari DAFTAR TUGAS AKTIF (misal: "hapus nomor 1 dan 2", "hapus semua tugas tes", "hapus semua tugas"). Masukkan SEMUA ID yang cocok ke target_task_ids.
-    7. 'ask_material': Bertanya tentang materi kuliah, konsep, coding, atau rangkuman PDF.
-    8. 'general_chat': Menyapa, curhat capek kuliah, atau obrolan umum. Isi reply_message dengan balasan yang hangat, natural, nggak kaku, dan sesekali beri semangat.
+    7. 'view_schedule': Ingin mengecek jadwal kuliah/matkul/kelas (misal: "jadwal kuliah", "hari ini ada matkul apa?", "besok kuliah jam berapa?", "jadwal hari Rabu"). Jika menyebut hari tertentu (atau hari ini/besok), konversi ke nama hari Indonesia baku di target_day; jika minta semua jadwal mingguan, biarkan target_day null.
+    8. 'ask_material': Bertanya tentang materi kuliah, konsep, coding, atau rangkuman PDF.
+    9. 'general_chat': Menyapa, curhat capek kuliah, atau obrolan umum. Isi reply_message dengan balasan yang hangat, natural, nggak kaku, dan sesekali beri semangat.
 
     Jika user merujuk tugas untuk complete/edit/delete tetapi tidak ada yang cocok di DAFTAR TUGAS AKTIF, biarkan target_task_ids kosong [] dan beri respon ramah di reply_message.
 
     Schema JSON wajib:
-    {{"intent": "...", "target_task_ids": [], "task_title": null, "course": null, "deadline_iso": null, "notes": null, "reply_message": null}}
+    {{"intent": "...", "target_task_ids": [], "task_title": null, "course": null, "deadline_iso": null, "notes": null, "target_day": null, "reply_message": null}}
 
     Pesan user: "{user_text}"
     """
@@ -90,6 +106,31 @@ def decide_action(user_text: str, active_tasks: list[dict] = None) -> AgentActio
         return AgentAction.model_validate_json(chat_completion.choices[0].message.content)
 
     raise RuntimeError("Gemini sedang sibuk dan GROQ_API_KEY belum diatur.")
+
+def extract_schedule_from_file(file_bytes: bytes, mime_type: str) -> list[dict]:
+    """Membaca PDF atau Screenshot KRS menggunakan Gemini Multimodal dan mengekstrak jadwal kuliah."""
+    prompt = """
+    Ekstrak seluruh jadwal mata kuliah dari dokumen atau screenshot KRS ini.
+    Aturan penting:
+    - Konversi nama hari ke Bahasa Indonesia baku: Senin, Selasa, Rabu, Kamis, Jumat, Sabtu, atau Minggu.
+    - Format jam wajib 24 jam (HH:MM), misalnya 08:00 dan 10:30.
+    - Jika ruang kelas atau dosen tidak tercantum, isi dengan "-".
+    - Pastikan semua mata kuliah yang ada di tabel/gambar terekstrak lengkap tanpa terlewat.
+    """
+    response = gemini_client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=[
+            types.Part.from_bytes(data=file_bytes, mime_type=mime_type),
+            prompt
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=ExtractedKRS,
+            temperature=0.1
+        )
+    )
+    parsed = ExtractedKRS.model_validate_json(response.text)
+    return [item.model_dump() for item in parsed.schedules]
 
 def get_embedding(text: str) -> list[float]:
     res = gemini_client.models.embed_content(

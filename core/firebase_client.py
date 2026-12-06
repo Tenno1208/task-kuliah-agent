@@ -84,3 +84,34 @@ def search_similar_materials(query_embedding: list[float], limit: int = 4):
         data = doc.to_dict()
         results.append(f"[{data.get('filename', 'Materi')}]: {data.get('content', '')}")
     return "\n\n".join(results)
+
+    # === JADWAL KULIAH (KRS) ===
+def save_course_schedules(schedules: list[dict], replace_all: bool = True):
+    """Menyimpan daftar jadwal kuliah ke koleksi 'schedules'."""
+    col_ref = db.collection("schedules")
+    if replace_all:
+        # Hapus jadwal semester lama jika upload KRS baru
+        for doc in col_ref.stream():
+            doc.reference.delete()
+
+    for item in schedules:
+        col_ref.add({
+            "day": item.get("day", ""),          # Senin, Selasa, Rabu, Kamis, Jumat, Sabtu
+            "course": item.get("course", ""),    # Nama mata kuliah
+            "start_time": item.get("start_time", ""), # Format HH:MM (misal 08:00)
+            "end_time": item.get("end_time", ""),     # Format HH:MM (misal 10:30)
+            "room": item.get("room", "-"),       # Ruang kelas / Lab / Online
+            "lecturer": item.get("lecturer", "-") # Nama dosen (opsional)
+        })
+
+def get_all_schedules() -> list[dict]:
+    """Mengambil seluruh jadwal kuliah dan mengurutkannya berdasarkan hari & jam."""
+    day_order = {"Senin": 1, "Selasa": 2, "Rabu": 3, "Kamis": 4, "Jumat": 5, "Sabtu": 6, "Minggu": 7}
+    docs = db.collection("schedules").stream()
+    items = []
+    for d in docs:
+        data = d.to_dict()
+        data["id"] = d.id
+        items.append(data)
+    items.sort(key=lambda x: (day_order.get(x.get("day", ""), 99), x.get("start_time", "99:99")))
+    return items
