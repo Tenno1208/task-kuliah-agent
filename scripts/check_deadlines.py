@@ -83,8 +83,8 @@ def send_morning_briefing():
     wib = timezone(timedelta(hours=7))
     now = datetime.now(wib)
     # Jalankan Morning Briefing hanya pada jam 06:00 - 06:59 WIB
-    if now.hour != 6:
-        return
+    # if now.hour != 6:
+    #     return
 
     hari_list = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
     hari_ini = hari_list[now.weekday()]
