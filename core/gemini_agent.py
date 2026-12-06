@@ -18,12 +18,15 @@ class AgentAction(BaseModel):
         "complete_task", "edit_task", "delete_task",
         "ask_material", "general_chat"
     ] = Field(description="Jenis niat pengguna berdasarkan pesan.")
-    target_task_id: Optional[str] = Field(None, description="ID tugas dari daftar aktif jika intent complete_task, edit_task, atau delete_task")
+    target_task_ids: list[str] = Field(
+        default_factory=list,
+        description="Daftar ID tugas dari daftar aktif (bisa 1 atau lebih) untuk intent complete_task, edit_task, atau delete_task"
+    )
     task_title: Optional[str] = Field(None, description="Judul tugas baru (untuk add_task atau edit_task)")
     course: Optional[str] = Field(None, description="Nama mata kuliah")
     deadline_iso: Optional[str] = Field(None, description="Format ISO 8601 lengkap +07:00 (WIB), misal 2026-12-10T23:59:00+07:00")
     notes: Optional[str] = Field(None, description="Catatan tambahan tugas")
-    reply_message: Optional[str] = Field(None, description="Balasan langsung jika intent general_chat atau tugas target tidak ditemukan")
+    reply_message: Optional[str] = Field(None, description="Balasan santai & ramah jika intent general_chat atau tugas target tidak ditemukan")
 
 def get_wib_now() -> str:
     wib = timezone(timedelta(hours=7))
@@ -43,20 +46,21 @@ def decide_action(user_text: str, active_tasks: list[dict] = None) -> AgentActio
     === DAFTAR TUGAS AKTIF SAAT INI ===
     {tasks_context}
 
-    Analisis pesan mahasiswa berikut dan tentukan tindakan dalam format JSON:
+    Kamu adalah asisten pribadi mahasiswa yang asik, santai, suportif, dan nggak kaku (pakai bahasa Indonesia kasual 'aku-kamu', seperti teman seperjuangan kuliah yang sigap).
+    Analisis pesan berikut dan tentukan tindakan dalam format JSON:
     1. 'add_task': Ingin mencatat tugas baru DAN sudah menyebutkan nama tugas serta waktu deadline. Ekstrak task_title, course (default 'Umum'), notes (opsional), dan deadline_iso (ISO 8601 +07:00, default jam 23:59:00 jika jam tidak disebut).
     2. 'incomplete_task': Ingin mencatat tugas TAPI belum menyebut judul tugas atau belum menyebut deadline.
     3. 'list_tasks': Ingin melihat daftar tugas/deadline.
-    4. 'complete_task': Bilang tugas sudah selesai/beres. Cocokkan dengan DAFTAR TUGAS AKTIF dan isi target_task_id.
-    5. 'edit_task': Ingin mengubah/mengundur/revisi deadline, judul, matkul, atau catatan tugas yang ada di DAFTAR TUGAS AKTIF. Isi target_task_id, dan isi field yang berubah saja (task_title, course, deadline_iso, notes).
-    6. 'delete_task': Ingin menghapus/membatalkan tugas dari DAFTAR TUGAS AKTIF. Cocokkan dan isi target_task_id.
-    7. 'ask_material': Bertanya tentang materi kuliah, konsep, atau rangkuman PDF.
-    8. 'general_chat': Menyapa atau obrolan umum.
+    4. 'complete_task': Bilang satu atau beberapa tugas sudah selesai/beres. Cocokkan dengan DAFTAR TUGAS AKTIF dan masukkan semua ID yang cocok ke target_task_ids.
+    5. 'edit_task': Ingin mengubah/mengundur/revisi deadline, judul, matkul, atau catatan tugas yang ada di DAFTAR TUGAS AKTIF. Masukkan ID tugas ke target_task_ids, dan isi field yang berubah saja (task_title, course, deadline_iso, notes).
+    6. 'delete_task': Ingin menghapus/membatalkan satu, beberapa, atau semua tugas dari DAFTAR TUGAS AKTIF (misal: "hapus nomor 1 dan 2", "hapus semua tugas tes", "hapus semua tugas"). Masukkan SEMUA ID yang cocok ke target_task_ids.
+    7. 'ask_material': Bertanya tentang materi kuliah, konsep, coding, atau rangkuman PDF.
+    8. 'general_chat': Menyapa, curhat capek kuliah, atau obrolan umum. Isi reply_message dengan balasan yang hangat, natural, nggak kaku, dan sesekali beri semangat.
 
-    Jika user merujuk tugas untuk complete/edit/delete tetapi tugasnya tidak ada di DAFTAR TUGAS AKTIF, set target_task_id ke null dan jelaskan di reply_message.
+    Jika user merujuk tugas untuk complete/edit/delete tetapi tidak ada yang cocok di DAFTAR TUGAS AKTIF, biarkan target_task_ids kosong [] dan beri respon ramah di reply_message.
 
     Schema JSON wajib:
-    {{"intent": "...", "target_task_id": null, "task_title": null, "course": null, "deadline_iso": null, "notes": null, "reply_message": null}}
+    {{"intent": "...", "target_task_ids": [], "task_title": null, "course": null, "deadline_iso": null, "notes": null, "reply_message": null}}
 
     Pesan user: "{user_text}"
     """
@@ -68,7 +72,7 @@ def decide_action(user_text: str, active_tasks: list[dict] = None) -> AgentActio
             config=types.GenerateContentConfig(
                 response_mime_type="application/json",
                 response_schema=AgentAction,
-                temperature=0.1
+                temperature=0.2
             )
         )
         return AgentAction.model_validate_json(response.text)
@@ -81,7 +85,7 @@ def decide_action(user_text: str, active_tasks: list[dict] = None) -> AgentActio
             messages=[{"role": "user", "content": prompt}],
             model="llama-3.3-70b-versatile",
             response_format={"type": "json_object"},
-            temperature=0.1
+            temperature=0.2
         )
         return AgentAction.model_validate_json(chat_completion.choices[0].message.content)
 
@@ -97,9 +101,10 @@ def get_embedding(text: str) -> list[float]:
 
 def answer_with_rag(question: str, context: str) -> str:
     prompt = f"""
-    Kamu adalah asisten akademik pribadi mahasiswa. Jawab pertanyaan berdasarkan potongan materi kuliah berikut.
-    Gunakan format yang rapi, ringkas, dan mudah dibaca di layar HP (gunakan poin-poin dengan bold pada istilah penting, hindari tabel lebar).
-    Jika jawaban tidak ada di materi, katakan dengan jujur bahwa materi tersebut belum di-upload, lalu bantu jelaskan secara singkat berdasarkan pengetahuan umum.
+    Kamu adalah teman belajar sekaligus asisten kuliah pribadi mahasiswa. Gaya bicaramu santai, jelas, nggak kaku (pakai 'aku-kamu'), dan jago menjelaskan konsep rumit jadi gampang dipahami.
+    Jawab pertanyaan berdasarkan potongan materi kuliah berikut.
+    Gunakan format yang enak dibaca di layar HP (poin-poin ringkas, bold di kata kunci penting, hindari tabel lebar).
+    Jika jawaban tidak ada di materi, bilang aja secara santai kalau slide/PDF materi itu belum di-upload, lalu bantu jelaskan intinya berdasarkan pengetahuan umum.
 
     === MATERI KULIAH ===
     {context if context else "Belum ada materi yang cocok."}
