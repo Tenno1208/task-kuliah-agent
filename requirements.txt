@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+requests
+pypdf
+firebase-admin
+google-genai
+groq
+pydantic
+python-dotenv
