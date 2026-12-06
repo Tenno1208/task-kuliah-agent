@@ -1,7 +1,7 @@
 <div align="center">
 
 <!-- Header / Banner Placeholder -->
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f172a,50:1e1b4b,100:312e81&height=220&section=header&text=Aca%20%E2%80%94%20Academic%20AI&fontSize=46&fontColor=38bdf8&fontAlignY=38&desc=Personal%20Academic%20AI%20Companion%20%26%20Proactive%20Deadline%20Manager&descAlignY=58&descSize=16&descColor=cbd5e1" width="100%" alt="Aca Academic AI Banner"/>
+<img src="assets/banner.jpg" alt="Aca Academic AI Agent Banner" width="100%" style="border-radius: 12px;" />
 
 <!-- Status & Tech Stack Badges -->
 <p align="center">
