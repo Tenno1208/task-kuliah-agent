@@ -23,28 +23,28 @@ HELP_TEXT = """📚 **PANDUAN ASISTEN KULIAH**
 
 1️⃣ **Mencatat Tugas & Deadline**
 Tulis santai aja, pastikan ada **nama tugas** dan **waktu deadline**-nya.
-• _Contoh:_ `Catat tugas Algoritma array 2D, deadline besok jam 20.00, kumpul di LMS`
+- _Contoh:_ `Catat tugas Algoritma array 2D, deadline besok jam 20.00, kumpul di LMS`
 
 2️⃣ **Kelola Tugas (Cek, Edit, Selesai, Hapus)**
-• **Cek daftar:** `/tugas` atau `Ada tugas apa aja?`
-• **Edit / Undur:** `Undur deadline tugas array 2D jadi hari Rabu jam 23.59`
-• **Selesai:** `Tugas array 2D sudah selesai`
-• **Hapus:** `Hapus tugas array 2D`
+- **Cek daftar:** `/tugas` atau `Ada tugas apa aja?`
+- **Edit / Undur:** `Undur deadline tugas array 2D jadi hari Rabu jam 23.59`
+- **Selesai:** `Tugas array 2D sudah selesai`
+- **Hapus:** `Hapus tugas array 2D`
 
 3️⃣ **Simpan & Tanya Materi Kuliah (RAG)**
-• Kirim langsung file **PDF** materi/slide dosen ke chat ini.
-• Tanya apa saja: `Jelaskan poin penting dari materi pertemuan 4`
+- Kirim langsung file **PDF** materi/slide dosen ke chat ini.
+- Tanya apa saja: `Jelaskan poin penting dari materi pertemuan 4`
 
 4️⃣ **Pengingat Otomatis**
-• Sistem otomatis mengirim notif saat deadline sisa **24 jam (H-1)** dan **3 jam**."""
+- Sistem otomatis mengirim notif saat deadline sisa **24 jam (H-1)** dan **3 jam**."""
 
 TASK_FORMAT_GUIDE = """📝 **Format Input Tugas Kurang Lengkap**
 
 Biar rapi dan pengingat deadlinenya akurat, sertakan minimal **Judul Tugas** dan **Deadline**-nya ya.
 
 **Contoh penulisan:**
-• `Catat tugas Matkul Algoritma bikin program matriks, deadline Jumat jam 23.59`
-• `Tugas Logika Matematika hal 45, deadline besok jam 8 malam, catatan: tulis tangan`
+- `Catat tugas Matkul Algoritma bikin program matriks, deadline Jumat jam 23.59`
+- `Tugas Logika Matematika hal 45, deadline besok jam 8 malam, catatan: tulis tangan`
 
 Atau salin & isi template ini:
 `Catat tugas [Nama Tugas] matkul [Nama Matkul], deadline [Hari/Tanggal & Jam], catatan: [Opsional]`"""
@@ -103,10 +103,12 @@ def send_telegram_message(chat_id: str, text: str):
         requests.post(url, json={"chat_id": chat_id, "text": text})
 
 @app.get("/")
+@app.get("/api")
 def health_check():
     return {"status": "Academic AI Agent is running!"}
 
 @app.post("/webhook")
+@app.post("/api/webhook")
 async def telegram_webhook(request: Request):
     data = await request.json()
     message = data.get("message")
