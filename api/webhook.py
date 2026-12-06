@@ -98,29 +98,60 @@ def format_deadline_id(iso_str: str) -> str:
 
 def format_weekly_schedule(schedules: list[dict], target_day: str = None) -> str:
     if not schedules:
-        return "📅 Belum ada jadwal kuliah tersimpan.\n\nKirim **screenshot** atau **PDF KRS** kamu (kasih caption `jadwal KRS`) biar langsung kucatat otomatis!"
+        return (
+            "📅 **Belum ada jadwal kuliah tersimpan.**\n\n"
+            "Kirim **screenshot** atau **PDF KRS** kamu (kasih caption `jadwal KRS`) biar langsung kucatat otomatis!"
+        )
 
+    def render_class_card(item: dict) -> str:
+        room = item.get("room", "-")
+        lecturer = item.get("lecturer", "-")
+        card_lines = [
+            f"🕒 `{item['start_time']} – {item['end_time']} WIB`",
+            f"📘 **{item['course']}**"
+        ]
+        if room and room != "-":
+            card_lines.append(f"📍 {room}")
+        if lecturer and lecturer != "-":
+            card_lines.append(f"👨‍🏫 _{lecturer}_")
+        return "\n".join(card_lines)
+
+    # Jika menanyakan hari tertentu (misal: "Besok ada matkul apa?")
     if target_day:
         filtered = [s for s in schedules if s.get("day") == target_day]
         if not filtered:
             return f"🎉 Hari **{target_day}** nggak ada jadwal kuliah! Bisa dipakai nugas atau istirahat~"
-        lines = [f"🗓️ **Jadwal Kuliah Hari {target_day}:**\n"]
-        for item in filtered:
-            room_info = f" • 📍 {item['room']}" if item.get("room") and item["room"] != "-" else ""
-            lines.append(f"• `{item['start_time']} - {item['end_time']}` | **{item['course']}**{room_info}")
+        
+        lines = [
+            f"🗓️ **JADWAL KULIAH — {target_day.upper()}**",
+            f"Total: **{len(filtered)} kelas**\n",
+            "━━━━━━━━━━━━━━━━━━"
+        ]
+        for idx, item in enumerate(filtered):
+            lines.append(render_class_card(item))
+            if idx < len(filtered) - 1:
+                lines.append("")
         return "\n".join(lines)
 
+    # Jika menampilkan seluruh jadwal mingguan (/jadwal)
     grouped = {}
     for s in schedules:
         grouped.setdefault(s["day"], []).append(s)
 
-    lines = ["🗓️ **Jadwal Kuliah Mingguan Kamu:**\n"]
+    lines = [
+        "🗓️ **JADWAL KULIAH MINGGUAN**",
+        f"Total: **{len(schedules)} kelas aktif**\n"
+    ]
     for day, items in grouped.items():
-        lines.append(f"📌 **{day}**")
-        for item in items:
-            room_info = f" • 📍 {item['room']}" if item.get("room") and item["room"] != "-" else ""
-            lines.append(f"   • `{item['start_time']} - {item['end_time']}` | **{item['course']}**{room_info}")
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        lines.append(f"📌 **{day.upper()}** ({len(items)} Kelas)")
+        lines.append("━━━━━━━━━━━━━━━━━━")
+        for idx, item in enumerate(items):
+            lines.append(render_class_card(item))
+            if idx < len(items) - 1:
+                lines.append("")
         lines.append("")
+
     return "\n".join(lines).strip()
 
 def markdown_to_telegram_html(text: str) -> str:
