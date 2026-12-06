@@ -128,7 +128,7 @@ Pastikan Anda memiliki akun/kunci API berikut (seluruhnya tersedia pada paket gr
 ### 2. Setup Lokal
 ```bash
 # Clone repositori
-git clone https://github.com/username-anda/academic-ai-agent.git
+git clone git clone https://github.com/Tenno1208/academic-ai-agent.git
 cd academic-ai-agent
 
 # Buat virtual environment & install dependensi
