@@ -9,7 +9,7 @@ import requests
 # Pastikan folder root ikut terbaca saat dijalankan dari GitHub Actions
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from core.firebase_client import db, get_pending_tasks
+from core.firebase_client import get_pending_tasks
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
@@ -23,6 +23,18 @@ def format_deadline_id(iso_str: str) -> str:
         return f"{hari}, {dt.day:02d} {bulan} {dt.year} • {dt.strftime('%H:%M')} WIB"
     except Exception:
         return iso_str
+
+def format_sisa_waktu(remaining: timedelta) -> str:
+    """Mengubah selisih waktu menjadi teks rapi seperti '14 jam 25 menit'."""
+    total_menit = int(remaining.total_seconds() // 60)
+    jam = total_menit // 60
+    menit = total_menit % 60
+    if jam > 0 and menit > 0:
+        return f"{jam} jam {menit} menit"
+    elif jam > 0:
+        return f"{jam} jam"
+    else:
+        return f"{menit} menit"
 
 def send_alert(text: str):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -45,37 +57,27 @@ def check_deadlines():
         remaining = deadline - now
         hours_left = remaining.total_seconds() / 3600
 
-        tgl_rapi = format_deadline_id(task["deadline"])
-        catatan_str = f"\n• <b>Catatan:</b> {task['notes']}" if task.get("notes") and task["notes"] != "-" else ""
+        # Kirim pengingat setiap jam selama sisa waktu <= 24 jam (dan belum lewat deadline)
+        if 0 < hours_left <= 24:
+            tgl_rapi = format_deadline_id(task["deadline"])
+            sisa_str = format_sisa_waktu(remaining)
+            catatan_str = f"\n• <b>Catatan:</b> {task['notes']}" if task.get("notes") and task["notes"] != "-" else ""
 
-        # Notifikasi 1: H-1 (antara 3 sampai 24 jam sebelum deadline)
-        if 3 < hours_left <= 24 and not task.get("notified_24h", False):
+            if hours_left <= 3:
+                header = f"🚨 <b>DEADLINE MEPET! (Sisa {sisa_str})</b>"
+                footer = "Segera selesaikan dan kumpulkan sebelum terlambat! Kalau sudah beres, ketik: <code>Tugas selesai</code>"
+            else:
+                header = f"⏰ <b>PENGINGAT TUGAS (Sisa {sisa_str})</b>"
+                footer = "Pengingat otomatis tiap jam (H-1). Ketik <code>Tugas selesai</code> jika sudah dikumpulkan."
+
             msg = (
-                f"⏰ <b>PENGINGAT TUGAS (H-1)</b>\n\n"
+                f"{header}\n\n"
                 f"• <b>Tugas:</b> {task['title']}\n"
                 f"• <b>Matkul:</b> {task['course']}\n"
                 f"• <b>Deadline:</b> {tgl_rapi}{catatan_str}\n\n"
-                f"Butuh rangkuman materi buat ngerjain? Tanya aja di sini!"
+                f"{footer}"
             )
             send_alert(msg)
-            db.collection("tasks").document(task["id"]).update({"notified_24h": True})
-
-        # Notifikasi 2: Urgent (kurang dari 3 jam sebelum deadline)
-        elif 0 < hours_left <= 3 and not task.get("notified_3h", False):
-            sisa_menit = int(remaining.total_seconds() // 60)
-            jam = sisa_menit // 60
-            menit = sisa_menit % 60
-            waktu_sisa = f"{jam} jam {menit} menit" if jam > 0 else f"{menit} menit"
-
-            msg = (
-                f"🚨 <b>DEADLINE MEFET! (Sisa {waktu_sisa})</b>\n\n"
-                f"• <b>Tugas:</b> {task['title']}\n"
-                f"• <b>Matkul:</b> {task['course']}\n"
-                f"• <b>Deadline:</b> {tgl_rapi}{catatan_str}\n\n"
-                f"Segera selesaikan dan kumpulkan sebelum terlambat!"
-            )
-            send_alert(msg)
-            db.collection("tasks").document(task["id"]).update({"notified_3h": True})
 
 if __name__ == "__main__":
     check_deadlines()
