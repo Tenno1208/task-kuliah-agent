@@ -1,9 +1,9 @@
-name: Check Academic Deadlines
+name: Check Academic Deadlines & Attendance
 
 on:
   schedule:
-    - cron: '0 * * * *' # Jalan otomatis setiap 1 jam
-  workflow_dispatch:    # Bisa dites manual dari tab Actions di GitHub
+    - cron: '*/15 * * * *' # Jalan otomatis setiap 15 menit
+  workflow_dispatch:       # Bisa dites manual dari tab Actions di GitHub
 
 jobs:
   check-deadlines:
@@ -20,7 +20,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Run deadline checker
+      - name: Run deadline & attendance checker
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}

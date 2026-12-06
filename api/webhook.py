@@ -1,7 +1,7 @@
 import os
 import re
 import requests
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
 load_dotenv()
 
@@ -12,7 +12,8 @@ from core.firebase_client import (
     save_material_chunk, search_similar_materials,
     get_uploaded_materials, delete_material_by_name,
     save_course_schedules, get_all_schedules,
-    save_chat_message, get_recent_chat_history
+    save_chat_message, get_recent_chat_history,
+    get_attendance_log, update_attendance_log, get_all_attendance_logs
 )
 from core.gemini_agent import (
     decide_action, get_embedding, answer_with_rag,
@@ -30,34 +31,36 @@ HELP_TEXT = """👋 **Halo! Aku Aca, asisten kuliah pribadimu.**
 Biar urusan tugas, jadwal, & materi kuliah makin santai, ini yang bisa aku bantu:
 
 📌 **1. Catat & Atur Tugas**
-• **Catat:** `Catat tugas Algoritma array 2D, deadline besok jam 20.00, kumpul di LMS`
-• **Cek list:** `/tugas` atau `Ada tugas apa aja?`
-• **Edit / Selesai / Hapus:** `Undur deadline tugas array 2D jadi Rabu jam 23.59`, `Tugas array 2D udah kelar`, atau `Hapus tugas nomor 1 dan 2`
+- **Catat:** `Catat tugas Algoritma array 2D, deadline besok jam 20.00, kumpul di LMS`
+- **Cek list:** `/tugas` atau `Ada tugas apa aja?`
+- **Edit / Selesai / Hapus:** `Undur deadline tugas array 2D jadi Rabu jam 23.59`, `Tugas array 2D udah kelar`, atau `Hapus tugas nomor 1 dan 2`
 
-🗓️ **2. Jadwal Kuliah (KRS)**
-• Kirim **screenshot KRS** atau file **PDF KRS** (kasih caption `jadwal KRS`).
-• Cek kapan aja lewat `/jadwal` atau tanya: `Besok ada matkul apa?`
+🗓️ **2. Jadwal Kuliah & Presensi**
+- Kirim **screenshot KRS** atau file **PDF KRS** (kasih caption `jadwal KRS`).
+- Cek jadwal: `/jadwal` atau tanya `Besok ada matkul apa?`
+- **Pengingat Absen Otomatis:** 15 menit sebelum masuk kelas, Aca kirim tombol konfirmasi absen & rekap persentasenya lewat `/absen`.
 
 📚 **3. Materi Kuliah, Memory & Auto-Quiz**
-• Kirim file **PDF** materi dosen ke sini.
-• Cek daftar file tersimpan: `/materi` (bisa dihapus juga: `Hapus materi pertemuan 2`)
-• Tanya konsep & follow-up: `Jelasin inti materi pertemuan 4` lalu `Kasih contoh kodenya dong`
-• Bikin latihan ujian: `Buatin 5 soal latihan tentang pointer`
+- Kirim file **PDF** materi dosen ke sini.
+- Cek daftar file tersimpan: `/materi` (bisa dihapus juga: `Hapus materi pertemuan 2`)
+- Tanya konsep & follow-up: `Jelasin inti materi pertemuan 4` lalu `Kasih contoh kodenya dong`
+- Bikin latihan ujian: `Buatin 5 soal latihan tentang pointer`
 
 ⏰ **4. Alarm & Briefing Otomatis**
-• **Morning Briefing:** Ringkasan jadwal kelas & tugas tiap jam **06.00 WIB**.
-• **Alert H-1:** Pengingat tiap jam kalau deadline sisa **≤ 24 jam**."""
+- **Morning Briefing:** Ringkasan jadwal kelas & tugas tiap jam **06.00 WIB**.
+- **Alert H-1:** Pengingat tiap jam kalau deadline sisa **≤ 24 jam**."""
 
 TASK_FORMAT_GUIDE = """✍️ **Biar nggak salah jadwal, lengkapin dikit yuk!**
 
 Sebutin minimal **nama tugas** sama **deadlinenya** ya biar alarmnya pas.
 
 **Contoh gampangnya:**
-• `Catat tugas Algoritma bikin matriks, deadline Jumat jam 23.59`
-• `Tugas Logika Matematika hal 45, deadline besok jam 8 malam, catatan: tulis tangan`
+- `Catat tugas Algoritma bikin matriks, deadline Jumat jam 23.59`
+- `Tugas Logika Matematika hal 45, deadline besok jam 8 malam, catatan: tulis tangan`
 
 Atau tinggal salin & isi ini:
 `Catat tugas [Nama Tugas] matkul [Nama Matkul], deadline [Hari & Jam], catatan: [Opsional]`"""
+
 
 def register_telegram_commands():
     """Mendaftarkan tombol menu command otomatis di samping kolom ketik Telegram."""
@@ -67,6 +70,7 @@ def register_telegram_commands():
     commands = [
         {"command": "tugas", "description": "Cek daftar tugas & deadline aktif"},
         {"command": "jadwal", "description": "Lihat jadwal kuliah mingguan (KRS)"},
+        {"command": "absen", "description": "Cek rekap persentase kehadiran matkul"},
         {"command": "materi", "description": "Lihat daftar PDF materi kuliah tersimpan"},
         {"command": "help", "description": "Lihat cara pakai & fitur bot"},
         {"command": "start", "description": "Sapa bot"}
@@ -76,9 +80,11 @@ def register_telegram_commands():
     except Exception:
         pass
 
+
 @app.on_event("startup")
 def on_startup():
     register_telegram_commands()
+
 
 def send_chat_action(chat_id: str, action: str = "typing"):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendChatAction"
@@ -86,6 +92,7 @@ def send_chat_action(chat_id: str, action: str = "typing"):
         requests.post(url, json={"chat_id": chat_id, "action": action}, timeout=3)
     except Exception:
         pass
+
 
 def format_deadline_id(iso_str: str) -> str:
     try:
@@ -95,6 +102,7 @@ def format_deadline_id(iso_str: str) -> str:
         return f"{hari}, {dt.day:02d} {bulan} {dt.year} • {dt.strftime('%H:%M')} WIB"
     except Exception:
         return iso_str
+
 
 def format_weekly_schedule(schedules: list[dict], target_day: str = None) -> str:
     if not schedules:
@@ -120,7 +128,7 @@ def format_weekly_schedule(schedules: list[dict], target_day: str = None) -> str
         filtered = [s for s in schedules if s.get("day") == target_day]
         if not filtered:
             return f"🎉 Hari **{target_day}** nggak ada jadwal kuliah! Bisa dipakai nugas atau istirahat~"
-        
+
         lines = [
             f"🗓️ **JADWAL KULIAH — {target_day.upper()}**",
             f"Total: **{len(filtered)} kelas**\n",
@@ -152,6 +160,7 @@ def format_weekly_schedule(schedules: list[dict], target_day: str = None) -> str
 
     return "\n".join(lines).strip()
 
+
 def format_materials_list(materials: list[dict]) -> str:
     if not materials:
         return (
@@ -167,6 +176,7 @@ def format_materials_list(materials: list[dict]) -> str:
     lines.append("\n💡 _Mau hapus salah satu? Ketik aja:_ `Hapus materi [nama file]`")
     return "\n".join(lines)
 
+
 def markdown_to_telegram_html(text: str) -> str:
     text = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
     text = re.sub(r'^#{1,6}\s+(.+)$', r'<b>\1</b>', text, flags=re.MULTILINE)
@@ -176,6 +186,7 @@ def markdown_to_telegram_html(text: str) -> str:
     text = re.sub(r'`([^`]+)`', r'<code>\1</code>', text)
     text = re.sub(r'^\s*[\*\-]\s+', '• ', text, flags=re.MULTILINE)
     return text
+
 
 def send_telegram_message(chat_id: str, text: str, save_to_memory: bool = False):
     url = f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage"
@@ -190,15 +201,82 @@ def send_telegram_message(chat_id: str, text: str, save_to_memory: bool = False)
         except Exception:
             pass
 
+
 @app.get("/")
 @app.get("/api")
 def health_check():
     return {"status": "Academic AI Agent is running!"}
 
+
 @app.post("/webhook")
 @app.post("/api/webhook")
 async def telegram_webhook(request: Request):
     data = await request.json()
+
+    # 0. Tangani klik tombol inline (Pengingat Absen Kuliah)
+    callback_query = data.get("callback_query")
+    if callback_query:
+        cb_id = callback_query["id"]
+        cb_chat_id = str(callback_query["message"]["chat"]["id"])
+        cb_msg_id = callback_query["message"]["message_id"]
+        cb_data = callback_query.get("data", "")
+
+        if ALLOWED_CHAT_ID and cb_chat_id != ALLOWED_CHAT_ID:
+            return {"ok": True}
+
+        requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/answerCallbackQuery",
+            json={"callback_query_id": cb_id},
+            timeout=5,
+        )
+
+        if cb_data.startswith("absen:"):
+            _, action_type, log_id = cb_data.split(":", 2)
+            wib = timezone(timedelta(hours=7))
+            now = datetime.now(wib)
+            log_item = get_attendance_log(log_id)
+
+            if log_item:
+                course_name = log_item.get("course", "Mata Kuliah")
+                if action_type == "hadir":
+                    update_attendance_log(log_id, {"status": "hadir", "updated_at": now.isoformat()})
+                    new_text = (
+                        f"✅ <b>Tercatat Hadir!</b>\n"
+                        f"📘 {course_name}\n"
+                        f"🕒 Dikonfirmasi pukul <code>{now.strftime('%H:%M')} WIB</code>"
+                    )
+                elif action_type == "snooze":
+                    next_dt = now + timedelta(minutes=15)
+                    update_attendance_log(log_id, {
+                        "status": "snoozed",
+                        "snooze_until": next_dt.isoformat(),
+                        "updated_at": now.isoformat(),
+                    })
+                    new_text = (
+                        f"⏰ <b>Di-snooze!</b>\n"
+                        f"Aca bakal ingetin absen <b>{course_name}</b> lagi sekitar pukul <code>{next_dt.strftime('%H:%M')} WIB</code>."
+                    )
+                elif action_type == "libur":
+                    update_attendance_log(log_id, {"status": "libur", "updated_at": now.isoformat()})
+                    new_text = (
+                        f"🚫 <b>Ditandai Libur / Online</b>\n"
+                        f"📘 {course_name} hari ini tidak mengurangi persentase kehadiran."
+                    )
+                else:
+                    new_text = "Status presensi diperbarui."
+
+                requests.post(
+                    f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/editMessageText",
+                    json={
+                        "chat_id": cb_chat_id,
+                        "message_id": cb_msg_id,
+                        "text": new_text,
+                        "parse_mode": "HTML",
+                    },
+                    timeout=5,
+                )
+        return {"ok": True}
+
     message = data.get("message")
     if not message:
         return {"ok": True}
@@ -257,14 +335,14 @@ async def telegram_webhook(request: Request):
 
                 send_chat_action(chat_id, "typing")
                 send_telegram_message(chat_id, f"⏳ Sip, lagi kubaca & simpan **{filename}** ke catatan...")
-                
+
                 send_chat_action(chat_id, "typing")
                 chunks = extract_and_chunk_pdf(pdf_bytes)
                 for chunk in chunks:
                     send_chat_action(chat_id, "typing")
                     emb = get_embedding(chunk)
                     save_material_chunk(filename, chunk, emb)
-                    
+
                 send_telegram_message(chat_id, f"✅ Beres! **{filename}** ({len(chunks)} bagian) udah masuk memori.\nMau tanya-tanya, minta rangkumin, atau dibuatin soal latihan? Gas langsung ketik aja!")
             else:
                 send_telegram_message(chat_id, "😅 Untuk dokumen, kirim format **PDF** ya (atau kirim sebagai foto biasa kalau bentuknya screenshot).")
@@ -290,6 +368,31 @@ async def telegram_webhook(request: Request):
         if user_text == "/materi":
             materials = get_uploaded_materials()
             send_telegram_message(chat_id, format_materials_list(materials))
+            return {"ok": True}
+
+        if user_text == "/absen":
+            logs = get_all_attendance_logs()
+            stats = {}
+            for item in logs:
+                st = item.get("status")
+                if st == "libur":
+                    continue
+                c_name = item.get("course", "Umum")
+                stats.setdefault(c_name, {"hadir": 0, "total": 0})
+                stats[c_name]["total"] += 1
+                if st == "hadir":
+                    stats[c_name]["hadir"] += 1
+
+            if not stats:
+                send_telegram_message(chat_id, "📊 Belum ada catatan presensi kuliah yang terekam.")
+            else:
+                lines = ["📊 **REKAP KEHADIRAN PERKULIAHAN**\n"]
+                for c_name, val in sorted(stats.items()):
+                    pct = (val["hadir"] / val["total"]) * 100 if val["total"] > 0 else 0
+                    icon = "🟢" if pct >= 75 else "🔴"
+                    lines.append(f"{icon} **{c_name}**: {val['hadir']}/{val['total']} pertemuan (`{pct:.0f}%`)")
+                lines.append("\n_Target aman syarat UAS minimal 75%._")
+                send_telegram_message(chat_id, "\n".join(lines))
             return {"ok": True}
 
         active_tasks = get_pending_tasks()
