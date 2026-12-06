@@ -115,3 +115,55 @@ def get_all_schedules() -> list[dict]:
         items.append(data)
     items.sort(key=lambda x: (day_order.get(x.get("day", ""), 99), x.get("start_time", "99:99")))
     return items
+
+# === CONVERSATION MEMORY ===
+def save_chat_message(chat_id: str, role: str, content: str):
+    """Menyimpan riwayat pesan singkat (user / assistant) ke Firestore."""
+    db.collection("chat_history").add({
+        "chat_id": str(chat_id),
+        "role": role,
+        "content": content[:1500],  # Batasi panjang agar hemat token
+        "timestamp": firestore.SERVER_TIMESTAMP
+    })
+
+def get_recent_chat_history(chat_id: str, limit: int = 6) -> str:
+    """Mengambil beberapa pesan terakhir untuk konteks percakapan."""
+    docs = (
+        db.collection("chat_history")
+        .where("chat_id", "==", str(chat_id))
+        .stream()
+    )
+    items = [d.to_dict() for d in docs]
+    # Urutkan berdasarkan timestamp jika tersedia
+    items.sort(key=lambda x: x.get("timestamp").timestamp() if x.get("timestamp") else 0)
+    recent = items[-limit:]
+    if not recent:
+        return "Belum ada riwayat percakapan sebelumnya."
+    
+    lines = []
+    for m in recent:
+        prefix = "Mahasiswa" if m.get("role") == "user" else "Aca"
+        lines.append(f"{prefix}: {m.get('content', '')}")
+    return "\n".join(lines)
+
+# === MANAJEMEN FILE MATERI (/materi) ===
+def get_uploaded_materials() -> list[dict]:
+    """Mengambil daftar file PDF unik beserta jumlah bagian (chunks)-nya."""
+    docs = db.collection("materials").stream()
+    files_map = {}
+    for d in docs:
+        fname = d.to_dict().get("filename", "Tanpa Nama.pdf")
+        files_map[fname] = files_map.get(fname, 0) + 1
+    return [{"filename": k, "chunks": v} for k, v in sorted(files_map.items())]
+
+def delete_material_by_name(keyword: str) -> list[str]:
+    """Menghapus semua chunks materi yang nama filenya cocok dengan keyword."""
+    docs = db.collection("materials").stream()
+    deleted_files = set()
+    kw = keyword.lower().strip()
+    for d in docs:
+        fname = d.to_dict().get("filename", "")
+        if kw and kw in fname.lower():
+            deleted_files.add(fname)
+            d.reference.delete()
+    return sorted(list(deleted_files))
