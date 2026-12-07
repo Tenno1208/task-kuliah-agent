@@ -208,3 +208,13 @@ def get_snoozed_attendance_logs(date_str: str) -> list[dict]:
 def get_all_attendance_logs() -> list[dict]:
     docs = db.collection("attendance_logs").stream()
     return [{"id": d.id, **d.to_dict()} for d in docs]
+
+def get_notification_state() -> dict:
+    db = get_db()
+    doc = db.collection("system_state").document("notifications").get()
+    return doc.to_dict() if doc.exists else {}
+
+
+def update_notification_state(data: dict):
+    db = get_db()
+    db.collection("system_state").document("notifications").set(data, merge=True)
