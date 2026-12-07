@@ -2,6 +2,7 @@ import os
 import sys
 from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
+
 load_dotenv()
 
 import requests
@@ -15,6 +16,8 @@ from core.firebase_client import (
     create_attendance_log,
     update_attendance_log,
     get_snoozed_attendance_logs,
+    get_notification_state,
+    update_notification_state,
 )
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
@@ -53,7 +56,8 @@ def send_alert(text: str, reply_markup: dict = None):
     }
     if reply_markup:
         payload["reply_markup"] = reply_markup
-    requests.post(url, json=payload, timeout=10)
+    res = requests.post(url, json=payload, timeout=10)
+    res.raise_for_status()
 
 
 def build_attendance_keyboard(log_id: str) -> dict:
@@ -76,7 +80,6 @@ def check_attendance_reminders():
     hari_list = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
     hari_ini = hari_list[now.weekday()]
 
-    # 1. Cek kelas yang akan mulai dalam 0 - 20 menit ke depan (atau baru mulai <= 10 menit)
     all_schedules = get_all_schedules()
     today_classes = [s for s in all_schedules if s.get("day") == hari_ini]
 
@@ -89,8 +92,8 @@ def check_attendance_reminders():
             class_start = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
             diff_minutes = (class_start - now).total_seconds() / 60.0
 
-            # Rentang -10 s/d +20 menit agar aman untuk cron tiap 15 menit
-            if -10 <= diff_minutes <= 20:
+            # Rentang -25 s/d +30 menit agar tahan delay cron GitHub Actions
+            if -25 <= diff_minutes <= 30:
                 log_id = f"{today_str}_{cls['id']}"
                 if not get_attendance_log(log_id):
                     room = cls.get("room") or "-"
@@ -112,10 +115,10 @@ def check_attendance_reminders():
                         f"Jangan lupa isi presensi di portal/kelas ya! Konfirmasi statusmu:"
                     )
                     send_alert(msg, reply_markup=build_attendance_keyboard(log_id))
+                    print(f"[OK] Terkirim pengingat absen: {cls['course']}")
         except Exception as e:
             print(f"Error cek jadwal absen {cls.get('id')}: {e}")
 
-    # 2. Cek pengingat ulang yang di-snooze
     snoozed_logs = get_snoozed_attendance_logs(today_str)
     for item in snoozed_logs:
         snooze_iso = item.get("snooze_until")
@@ -138,17 +141,23 @@ def check_attendance_reminders():
                         f"Sudah berhasil absen sekarang?"
                     )
                     send_alert(msg, reply_markup=build_attendance_keyboard(item["id"]))
+                    print(f"[OK] Terkirim snooze absen: {item.get('course')}")
             except Exception as e:
                 print(f"Error snooze {item.get('id')}: {e}")
 
 
-def check_deadlines():
+def check_deadlines(state: dict):
     now = datetime.now(WIB)
-    # Jalankan pengingat deadline 1x per jam (hanya di menit 00 - 14 agar tidak spam jika cron 15 menit)
-    if now.minute >= 15:
+    current_hour_key = now.strftime("%Y-%m-%d_%H")
+
+    # Cegah spam dalam jam yang sama, tapi tetap jalan walau cron telat ke menit 19 atau 45
+    if state.get("last_task_alert_hour") == current_hour_key:
+        print(f"[SKIP] Pengingat tugas jam {current_hour_key} sudah terkirim.")
         return
 
     tasks = get_pending_tasks()
+    sent_any = False
+
     for task in tasks:
         try:
             deadline = datetime.fromisoformat(task["deadline"])
@@ -181,12 +190,22 @@ def check_deadlines():
                 f"{footer}"
             )
             send_alert(msg)
+            sent_any = True
+            print(f"[OK] Terkirim pengingat tugas: {task['title']}")
+
+    if sent_any:
+        update_notification_state({"last_task_alert_hour": current_hour_key})
 
 
-def send_morning_briefing():
+def send_morning_briefing(state: dict):
     now = datetime.now(WIB)
-    # Jalankan Morning Briefing 1x pada jam 06:00 - 06:14 WIB
-    if now.hour != 6 or now.minute >= 15:
+    today_str = now.strftime("%Y-%m-%d")
+
+    # Rentang pagi 06:00 - 10:59 WIB, dijamin terkirim 1x sehari walau GitHub Actions telat
+    if not (6 <= now.hour <= 10):
+        return
+    if state.get("last_briefing_date") == today_str:
+        print(f"[SKIP] Briefing pagi {today_str} sudah terkirim.")
         return
 
     hari_list = ["Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu"]
@@ -216,9 +235,12 @@ def send_morning_briefing():
 
     lines.append("\nSemangat kuliahnya hari ini! 💪")
     send_alert("\n".join(lines))
+    update_notification_state({"last_briefing_date": today_str})
+    print(f"[OK] Terkirim briefing pagi: {today_str}")
 
 
 if __name__ == "__main__":
-    send_morning_briefing()
-    check_deadlines()
+    state = get_notification_state()
+    send_morning_briefing(state)
+    check_deadlines(state)
     check_attendance_reminders()
